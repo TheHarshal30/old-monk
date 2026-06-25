@@ -93,15 +93,26 @@ struct MarkdownPreview: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                let blocks = Self.parse(text)
-                ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                    view(for: block)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
+            MarkdownContent(text: text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
         }
+    }
+}
+
+/// The block rendering of `MarkdownPreview` without its own scroll view, so it
+/// can be embedded (e.g. in a chat bubble that scrolls as a whole).
+struct MarkdownContent: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            let blocks = Self.parse(text)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                view(for: block)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder

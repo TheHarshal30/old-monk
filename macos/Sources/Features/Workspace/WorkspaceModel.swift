@@ -96,6 +96,14 @@ final class WorkspaceModel: ObservableObject {
         scheduleSave()
     }
 
+    /// Persist Claude's resumable session id for a chat session.
+    func setAgentSessionID(id: UUID, _ claudeSessionID: String) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        guard sessions[i].agentSessionID != claudeSessionID else { return }
+        sessions[i].agentSessionID = claudeSessionID
+        scheduleSave()
+    }
+
     /// Reorder a session within the overall list. Indices are into the full
     /// `sessions` array.
     func moveSession(from source: Int, to destination: Int) {

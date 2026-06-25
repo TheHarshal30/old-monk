@@ -16,16 +16,35 @@ struct SidebarView: View {
     let onCloseSession: (UUID) -> Void
     let onDeleteNote: (UUID) -> Void
     let onRenameSession: (UUID, String) -> Void
+    let onToggleSidebar: () -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
-                section(.agents)
-                section(.terminals)
-                section(.notes)
+        VStack(spacing: 0) {
+            HStack {
+                Spacer(minLength: 0)
+                Button(action: onToggleSidebar) {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Hide sidebar (⌘⌥B)")
             }
-            .padding(.vertical, 8)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    section(.agents)
+                    section(.terminals)
+                    section(.notes)
+                }
+                .padding(.vertical, 8)
+                .padding(.horizontal, 6)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))

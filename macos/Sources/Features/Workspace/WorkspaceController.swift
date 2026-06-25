@@ -33,6 +33,10 @@ class WorkspaceController: BaseTerminalController {
     /// regardless of visibility.
     private var runtimes: [UUID: SessionRuntime] = [:]
 
+    /// Live Claude Code chat sessions, keyed by session id. These are backed by
+    /// the Node sidecar (not a terminal surface) and rendered by `AgentChatView`.
+    private var agentChats: [UUID: AgentSession] = [:]
+
     /// Guards `surfaceTreeDidChange` so a programmatic session switch isn't
     /// mistaken for a user split edit.
     private var isSwitching = false
@@ -85,6 +89,10 @@ class WorkspaceController: BaseTerminalController {
     /// doesn't already have one. Called at init to restore persisted sessions.
     private func rebuildRuntimesFromModel() {
         for session in model.sessions where runtimes[session.id] == nil {
+            // Claude chat sessions are not auto-spawned on restore — spinning up
+            // the sidecar costs money/processes. They resume lazily when the
+            // user selects them (see `activate`).
+            if session.isClaudeCode { continue }
             guard let view = makeSurfaceView(for: session) else { continue }
             runtimes[session.id] = SessionRuntime(sessionID: session.id, tree: .init(view: view))
         }
@@ -110,7 +118,8 @@ class WorkspaceController: BaseTerminalController {
             onStop: { [weak self] id in self?.stopSession(id) },
             onCloseSession: { [weak self] id in self?.closeSession(id) },
             onDeleteNote: { [weak self] id in self?.model.removeNote(id: id) },
-            onRenameSession: { [weak self] id, title in self?.model.renameSession(id: id, to: title) }
+            onRenameSession: { [weak self] id, title in self?.model.renameSession(id: id, to: title) },
+            onToggleSidebar: { [weak self] in self?.container?.toggleSidebar() }
         ))
 
         let main = NSHostingView(rootView: WorkspaceMainView(
@@ -161,6 +170,14 @@ class WorkspaceController: BaseTerminalController {
     /// and make it active.
     @discardableResult
     private func launch(_ session: Session) -> Session? {
+        if session.isClaudeCode {
+            let agent = makeAgentSession(for: session)
+            agentChats[session.id] = agent
+            agent.start(cwd: session.cwd, resume: session.agentSessionID)
+            model.addSession(session)
+            activate(.session(session.id))
+            return session
+        }
         guard let view = makeSurfaceView(for: session) else { return nil }
         runtimes[session.id] = SessionRuntime(sessionID: session.id, tree: .init(view: view))
         model.addSession(session)
@@ -168,11 +185,38 @@ class WorkspaceController: BaseTerminalController {
         return session
     }
 
+    /// Build a Claude chat session that persists its resumable id back to the model.
+    private func makeAgentSession(for session: Session) -> AgentSession {
+        let id = session.id
+        return AgentSession(sessionID: id, onClaudeSessionID: { [weak self] sid in
+            self?.model.setAgentSessionID(id: id, sid)
+        })
+    }
+
+    /// The live Claude chat session for `id`, if any.
+    func agentChat(for id: UUID) -> AgentSession? { agentChats[id] }
+
     /// Kill the current process for a session and start it fresh. Keeps the
     /// session's identity, title, and position.
     func restartSession(_ id: UUID) {
-        guard let session = model.session(id: id),
-              let view = makeSurfaceView(for: session) else { return }
+        guard let session = model.session(id: id) else { return }
+
+        if session.isClaudeCode {
+            agentChats[id]?.terminate()
+            let agent = makeAgentSession(for: session)
+            agentChats[id] = agent
+            agent.start(cwd: session.cwd, resume: session.agentSessionID)
+            model.updateStatus(id: id, .starting)
+            if case .session(let active)? = model.activeItem, active == id {
+                isSwitching = true
+                surfaceTree = .init()
+                focusedSurface = nil
+                isSwitching = false
+            }
+            return
+        }
+
+        guard let view = makeSurfaceView(for: session) else { return }
 
         // Replacing the runtime drops the old surfaces; they deinit and their
         // PTYs are torn down.
@@ -193,6 +237,18 @@ class WorkspaceController: BaseTerminalController {
     /// (restartable). Frees the PTY so it no longer runs in the background.
     /// Unlike `closeSession`, the session is not removed.
     func stopSession(_ id: UUID) {
+        if let agent = agentChats[id] {
+            agent.terminate()
+            agentChats[id] = nil
+            model.updateStatus(id: id, .exited)
+            if case .session(let active)? = model.activeItem, active == id {
+                isSwitching = true
+                surfaceTree = .init()
+                focusedSurface = nil
+                isSwitching = false
+            }
+            return
+        }
         guard runtimes[id] != nil else { return } // already stopped
         // Dropping the runtime deinits the surfaces and tears down their PTYs.
         runtimes[id] = nil
@@ -209,16 +265,18 @@ class WorkspaceController: BaseTerminalController {
     /// Close a session entirely (all its splits) and remove it from the sidebar.
     func closeSession(_ id: UUID, confirm: Bool = true, alreadyEmptyTree: Bool = false) {
         // Confirm if a child process is still alive.
-        if confirm, !alreadyEmptyTree,
-           let rt = runtimes[id],
-           rt.surfaces.contains(where: { $0.needsConfirmQuit }) {
-            confirmClose(
-                messageText: "Close Session?",
-                informativeText: "This session still has a running process. Closing it will kill the process."
-            ) { [weak self] in
-                self?.closeSession(id, confirm: false)
+        if confirm, !alreadyEmptyTree {
+            let terminalNeedsConfirm = runtimes[id]?.surfaces.contains(where: { $0.needsConfirmQuit }) ?? false
+            let agentIsLive = agentChats[id]?.isLive ?? false
+            if terminalNeedsConfirm || agentIsLive {
+                confirmClose(
+                    messageText: "Close Session?",
+                    informativeText: "This session still has a running process. Closing it will kill the process."
+                ) { [weak self] in
+                    self?.closeSession(id, confirm: false)
+                }
+                return
             }
-            return
         }
 
         let wasActive: Bool = {
@@ -226,7 +284,10 @@ class WorkspaceController: BaseTerminalController {
             return false
         }()
 
-        // Drop live surfaces (deinit closes the PTYs), then remove from model.
+        // Drop live surfaces (deinit closes the PTYs) and any agent chat, then
+        // remove from the model.
+        agentChats[id]?.terminate()
+        agentChats[id] = nil
         runtimes[id] = nil
         model.removeSession(id: id)
 
@@ -254,7 +315,19 @@ class WorkspaceController: BaseTerminalController {
 
         switch item {
         case .session(let id):
-            if let rt = runtimes[id] {
+            if let session = model.session(id: id), session.isClaudeCode {
+                // Claude chat: ensure a live sidecar (resuming prior context),
+                // and clear the terminal tree — the chat view renders instead.
+                if agentChats[id] == nil {
+                    let agent = makeAgentSession(for: session)
+                    agentChats[id] = agent
+                    agent.start(cwd: session.cwd, resume: session.agentSessionID)
+                }
+                isSwitching = true
+                surfaceTree = .init()
+                focusedSurface = nil
+                isSwitching = false
+            } else if let rt = runtimes[id] {
                 let old = focusedSurface
                 isSwitching = true
                 surfaceTree = rt.tree
@@ -326,6 +399,15 @@ class WorkspaceController: BaseTerminalController {
     }
 
     private func computeStatus(sessionID: UUID) -> SessionStatus {
+        if let session = model.session(id: sessionID), session.isClaudeCode {
+            guard let agent = agentChats[sessionID] else { return .exited }
+            switch agent.status {
+            case .launching: return .starting
+            case .idle, .thinking, .awaitingApproval: return .running
+            case .exited: return .exited
+            case .error: return .failed
+            }
+        }
         guard let rt = runtimes[sessionID], let surface = rt.primarySurface else {
             return .exited
         }

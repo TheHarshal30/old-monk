@@ -22,7 +22,11 @@ struct WorkspaceMainView: View {
                 }
 
             case .session(let id):
-                if controller.hasRuntime(id) {
+                if let chat = controller.agentChat(for: id) {
+                    // Claude Code session: native chat UI instead of a terminal.
+                    AgentChatView(session: chat)
+                        .id(id)
+                } else if controller.hasRuntime(id) {
                     // Reuse Ghostty's terminal view verbatim. The controller is
                     // the TerminalViewModel (surfaceTree) and the delegate.
                     TerminalView(ghostty: ghostty, viewModel: controller, delegate: controller)

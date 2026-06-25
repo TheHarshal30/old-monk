@@ -54,6 +54,11 @@ struct Session: Identifiable, Equatable {
     /// Notes attached to this session (Phase 3).
     var noteRefs: [UUID]
 
+    /// For Claude Code chat sessions: Claude's resumable session id, learned
+    /// once the agent starts. Persisted so the conversation can be resumed
+    /// (`--resume`) after the app relaunches. `nil` until first known.
+    var agentSessionID: String?
+
     /// Runtime status. Not persisted; recomputed from the live surface.
     var status: SessionStatus = .starting
 
@@ -66,6 +71,7 @@ struct Session: Identifiable, Equatable {
         args: [String] = [],
         agentTemplateID: String? = nil,
         noteRefs: [UUID] = [],
+        agentSessionID: String? = nil,
         status: SessionStatus = .starting
     ) {
         self.id = id
@@ -76,8 +82,13 @@ struct Session: Identifiable, Equatable {
         self.args = args
         self.agentTemplateID = agentTemplateID
         self.noteRefs = noteRefs
+        self.agentSessionID = agentSessionID
         self.status = status
     }
+
+    /// Whether this session should use the native Claude chat UI rather than a
+    /// raw terminal surface.
+    var isClaudeCode: Bool { agentTemplateID == "claude-code" }
 
     /// The full command line that should be handed to libghostty as the
     /// surface `command`. libghostty parses this like a shell would, so we
@@ -120,7 +131,7 @@ extension Session: Codable {
     /// Note: `status` is deliberately omitted so it is never read from or
     /// written to disk.
     private enum CodingKeys: String, CodingKey {
-        case id, title, type, cwd, command, args, agentTemplateID, noteRefs
+        case id, title, type, cwd, command, args, agentTemplateID, noteRefs, agentSessionID
     }
 
     init(from decoder: Decoder) throws {
@@ -133,6 +144,7 @@ extension Session: Codable {
         self.args = try c.decodeIfPresent([String].self, forKey: .args) ?? []
         self.agentTemplateID = try c.decodeIfPresent(String.self, forKey: .agentTemplateID)
         self.noteRefs = try c.decodeIfPresent([UUID].self, forKey: .noteRefs) ?? []
+        self.agentSessionID = try c.decodeIfPresent(String.self, forKey: .agentSessionID)
         // Restored sessions are not running until relaunched.
         self.status = .exited
     }
@@ -147,5 +159,6 @@ extension Session: Codable {
         try c.encode(args, forKey: .args)
         try c.encodeIfPresent(agentTemplateID, forKey: .agentTemplateID)
         try c.encode(noteRefs, forKey: .noteRefs)
+        try c.encodeIfPresent(agentSessionID, forKey: .agentSessionID)
     }
 }
